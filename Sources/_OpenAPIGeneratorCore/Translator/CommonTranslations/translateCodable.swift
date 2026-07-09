@@ -161,9 +161,15 @@ extension FileTranslator {
     ///
     /// Emits a single `if` statement whose condition is the disjunction of all
     /// violated bounds; the body throws a `DecodingError.dataCorruptedError`
-    /// naming the offending coding key. For optional properties, the violation
-    /// `if` is nested inside an outer `if let value = self.foo { ... }` so the
-    /// check only fires when a value is present.
+    /// naming the offending coding key and a `debugDescription` that spells out
+    /// the allowed range. For optional properties, the violation `if` is nested
+    /// inside an outer `if let value = self.foo { ... }` so the check only fires
+    /// when a value is present.
+    ///
+    /// `DecodingError.dataCorruptedError` is used for consistency with the
+    /// existing `ensureNoAdditionalProperties` helper; `DecodingError` has no
+    /// dedicated case for "valid type, invalid value", so `dataCorrupted` (the
+    /// closest fit) carries the precise `debugDescription`.
     /// - Parameters:
     ///   - property: The property whose value was just decoded.
     ///   - constraints: The constraints declared on the property's schema.
@@ -186,7 +192,10 @@ extension FileTranslator {
                 .call([
                     .init(label: "forKey", expression: .dot(name)),
                     .init(label: "in", expression: .identifierPattern("container")),
-                    .init(label: "debugDescription", expression: .literal("\(name) violates a declared constraint")),
+                    .init(
+                        label: "debugDescription",
+                        expression: .literal(constraintViolationMessage(name: name, constraints: constraints))
+                    ),
                 ])
         )
         let violationIf: Expression = .ifStatement(
@@ -262,6 +271,63 @@ extension FileTranslator {
             return .literal(Int(value))
         }
         return .literal(value)
+    }
+
+    /// Returns the `debugDescription` string for a constraint-violation error,
+    /// spelling out the property name and its allowed range.
+    ///
+    /// The kind ("range", "length", "item count") is chosen from whichever
+    /// constraint is present; bounds are rendered with `>`/`>=`/`<`/`<=` to
+    /// reflect `exclusive`. Whole-valued numeric bounds render without a
+    /// fractional part (e.g. `0` rather than `0.0`).
+    /// - Parameters:
+    ///   - name: The Swift name of the property.
+    ///   - constraints: The constraints declared on the property's schema.
+    /// - Returns: A human-readable description of the allowed range.
+    func constraintViolationMessage(name: String, constraints: ValueConstraints) -> String {
+        if constraints.minimum != nil || constraints.maximum != nil {
+            let parts = [
+                boundDescription(constraints.minimum, lower: true), boundDescription(constraints.maximum, lower: false),
+            ]
+            .compactMap { $0 }
+            let range = parts.joined(separator: ", ")
+            return "\(name) is out of the allowed range; expected \(range)"
+        }
+        if constraints.minLength != nil || constraints.maxLength != nil {
+            return
+                "\(name) is out of the allowed length; expected \(countBounds(constraints.minLength, constraints.maxLength))"
+        }
+        if constraints.minItems != nil || constraints.maxItems != nil {
+            return
+                "\(name) is out of the allowed item count; expected \(countBounds(constraints.minItems, constraints.maxItems))"
+        }
+        return "\(name) violates a declared constraint"
+    }
+
+    /// Renders a single numeric bound for the violation message.
+    /// - Parameters:
+    ///   - bound: The bound, or nil if unspecified.
+    ///   - lower: Whether this is a lower bound (`minimum`) or upper (`maximum`).
+    /// - Returns: The rendered bound (e.g. "minimum 0", "maximum > 999"), or
+    ///   nil if the bound is unspecified.
+    private func boundDescription(_ bound: ValueConstraints.Bound<Double>?, lower: Bool) -> String? {
+        guard let bound else { return nil }
+        let kind = lower ? "minimum" : "maximum"
+        // Whole-valued bounds render without a fractional part.
+        let value =
+            bound.value.isZero || bound.value == bound.value.rounded() ? String(Int(bound.value)) : String(bound.value)
+        let comparator = bound.exclusive ? (lower ? "> " : "< ") : ""
+        return "\(kind) \(comparator)\(value)"
+    }
+
+    /// Renders a min/max count pair (length or item-count) for the message.
+    /// - Parameters:
+    ///   - minCount: The minimum, or nil if unspecified.
+    ///   - maxCount: The maximum, or nil if unspecified.
+    /// - Returns: The rendered pair (e.g. "minimum 1, maximum 50").
+    private func countBounds(_ minCount: Int?, _ maxCount: Int?) -> String {
+        let parts = [minCount.map { "minimum \($0)" }, maxCount.map { "maximum \($0)" }].compactMap { $0 }
+        return parts.joined(separator: ", ")
     }
 
     /// Returns a declaration of an encoder implementation.

@@ -272,7 +272,53 @@ final class SnippetBasedReferenceTests: XCTestCase {
                             throw Swift.DecodingError.dataCorruptedError(
                                 forKey: .id,
                                 in: container,
-                                debugDescription: "id violates a declared constraint"
+                                debugDescription: "id is out of the allowed range; expected minimum 0, maximum 999"
+                            )
+                        }
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    func testComponentsSchemas_exclusiveNumericConstraints() throws {
+        // Exclusive bounds (OpenAPI 3.1) emit `>`/`<` comparisons and spell the
+        // exclusivity in the debugDescription.
+        try self.assertSchemasTranslation(
+            featureFlags: [.runtimeConstraintChecks],
+            """
+            schemas:
+              MyObject:
+                type: object
+                properties:
+                  count:
+                    type: integer
+                    exclusiveMinimum: 0
+                    exclusiveMaximum: 100
+                required: [count]
+            """,
+            """
+            public enum Schemas {
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var count: Swift.Int
+                    public init(count: Swift.Int) {
+                        self.count = count
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case count
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.count = try container.decode(
+                            Swift.Int.self,
+                            forKey: .count
+                        )
+                        if self.count <= 0 || self.count >= 100 {
+                            throw Swift.DecodingError.dataCorruptedError(
+                                forKey: .count,
+                                in: container,
+                                debugDescription: "count is out of the allowed range; expected minimum > 0, maximum < 100"
                             )
                         }
                     }
@@ -316,7 +362,7 @@ final class SnippetBasedReferenceTests: XCTestCase {
                                 throw Swift.DecodingError.dataCorruptedError(
                                     forKey: .label,
                                     in: container,
-                                    debugDescription: "label violates a declared constraint"
+                                    debugDescription: "label is out of the allowed length; expected minimum 1, maximum 50"
                                 )
                             }
                         }
@@ -430,7 +476,7 @@ final class SnippetBasedReferenceTests: XCTestCase {
                                 throw Swift.DecodingError.dataCorruptedError(
                                     forKey: .price,
                                     in: container,
-                                    debugDescription: "price violates a declared constraint"
+                                    debugDescription: "price is out of the allowed range; expected maximum 99"
                                 )
                             }
                         }
@@ -478,7 +524,7 @@ final class SnippetBasedReferenceTests: XCTestCase {
                                 throw Swift.DecodingError.dataCorruptedError(
                                     forKey: .tags,
                                     in: container,
-                                    debugDescription: "tags violates a declared constraint"
+                                    debugDescription: "tags is out of the allowed item count; expected minimum 1, maximum 10"
                                 )
                             }
                         }
