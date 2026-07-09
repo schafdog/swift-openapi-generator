@@ -33,7 +33,18 @@ extension FileTranslator {
             expression: .literal(.array(knownKeys.map { .literal($0) }))
         )
         switch strategy {
-        case .synthesized: return nil
+        case .synthesized:
+            // When constraint checks are enabled and at least one property
+            // carries constraints, emit a custom decoder to host the checks —
+            // even though the Codable strategy would otherwise be synthesized.
+            // No additional-properties handling is added, so the synthesized
+            // behavior (tolerating undocumented keys) is preserved.
+            if config.featureFlags.contains(.runtimeConstraintChecks),
+                properties.contains(where: { ($0.constraints?.isEmpty ?? true) == false })
+            {
+                return translateStructBlueprintCustomDecoder(properties: properties, trailingCodeBlocks: [])
+            }
+            return nil
         case .enforcingNoAdditionalProperties:
             return translateStructBlueprintCustomDecoder(
                 properties: properties,
@@ -115,26 +126,142 @@ extension FileTranslator {
         -> Declaration
     {
         let containerVarDecl: Declaration = .decoderContainerOfKeysVar()
-        let assignExprs: [Expression] = properties.map { property in
+        let perPropertyBlocks: [CodeBlock] = properties.flatMap { property -> [CodeBlock] in
             let typeUsage = property.typeUsage
-            return .assignment(
-                left: .selfDot(property.swiftSafeName),
-                right: .try(
-                    .identifierPattern("container").dot("decode\(typeUsage.isOptional ? "IfPresent" : "")")
-                        .call([
-                            .init(label: nil, expression: .identifierType(typeUsage.withOptional(false)).dot("self")),
-                            .init(label: "forKey", expression: .dot(property.swiftSafeName)),
-                        ])
+            let assign: CodeBlock = .expression(
+                .assignment(
+                    left: .selfDot(property.swiftSafeName),
+                    right: .try(
+                        .identifierPattern("container").dot("decode\(typeUsage.isOptional ? "IfPresent" : "")")
+                            .call([
+                                .init(
+                                    label: nil,
+                                    expression: .identifierType(typeUsage.withOptional(false)).dot("self")
+                                ), .init(label: "forKey", expression: .dot(property.swiftSafeName)),
+                            ])
+                    )
                 )
             )
+            guard config.featureFlags.contains(.runtimeConstraintChecks), let constraints = property.constraints,
+                !constraints.isEmpty
+            else { return [assign] }
+            return [assign] + constraintCheckCodeBlocks(for: property, constraints: constraints)
         }
         let decodingCodeBlocks: [CodeBlock]
         if !properties.isEmpty {
-            decodingCodeBlocks = [.declaration(containerVarDecl)] + assignExprs.map { .expression($0) }
+            decodingCodeBlocks = [.declaration(containerVarDecl)] + perPropertyBlocks
         } else {
             decodingCodeBlocks = []
         }
         return decoderInitializer(body: decodingCodeBlocks + trailingCodeBlocks)
+    }
+
+    /// Returns the constraint-check code blocks emitted after a property's
+    /// decode assignment.
+    ///
+    /// Emits a single `if` statement whose condition is the disjunction of all
+    /// violated bounds; the body throws a `DecodingError.dataCorruptedError`
+    /// naming the offending coding key. For optional properties, the violation
+    /// `if` is nested inside an outer `if let value = self.foo { ... }` so the
+    /// check only fires when a value is present.
+    /// - Parameters:
+    ///   - property: The property whose value was just decoded.
+    ///   - constraints: The constraints declared on the property's schema.
+    /// - Returns: A single-element array containing the `if` statement.
+    func constraintCheckCodeBlocks(for property: PropertyBlueprint, constraints: ValueConstraints) -> [CodeBlock] {
+        let name = property.swiftSafeName
+        let isOptional = property.typeUsage.isOptional
+        let violated = violatedBoundExpressions(
+            constraints: constraints,
+            comparedValue: isOptional ? .identifierPattern("value") : .selfDot(name)
+        )
+        guard !violated.isEmpty else { return [] }
+        let condition = violated.dropFirst()
+            .reduce(into: violated[0]) { acc, expr in
+                acc = .binaryOperation(left: acc, operation: .booleanOr, right: expr)
+            }
+        let throwExpr: Expression = .unaryKeyword(
+            kind: .throw,
+            expression: .identifierType(TypeName.decodingError).dot("dataCorruptedError")
+                .call([
+                    .init(label: "forKey", expression: .dot(name)),
+                    .init(label: "in", expression: .identifierPattern("container")),
+                    .init(label: "debugDescription", expression: .literal("\(name) violates a declared constraint")),
+                ])
+        )
+        let violationIf: Expression = .ifStatement(
+            ifBranch: .init(condition: condition, body: [.expression(throwExpr)])
+        )
+        if isOptional {
+            // `if let value = self.foo { if <violation> { throw ... } }`
+            let outerIf: Expression = .ifStatement(
+                ifBranch: .init(
+                    condition: .optionalBinding(kind: .let, name: "value", value: .selfDot(name)),
+                    body: [.expression(violationIf)]
+                )
+            )
+            return [.expression(outerIf)]
+        }
+        return [.expression(violationIf)]
+    }
+
+    /// Returns the per-bound violation expressions for a property.
+    ///
+    /// Each expression evaluates to true when the bound is violated. Numeric
+    /// bounds compare the value against the bound using `<`/`<=`/`>`/`>=` per
+    /// the `exclusive` flag. Length and item-count bounds compare `.count`.
+    /// - Parameters:
+    ///   - constraints: The constraints declared on the property's schema.
+    ///   - comparedValue: The expression to compare (the property for
+    ///     non-optional, an `if let`-bound constant for optional).
+    /// - Returns: The violation expressions, in declaration order.
+    func violatedBoundExpressions(constraints: ValueConstraints, comparedValue: Expression) -> [Expression] {
+        var exprs: [Expression] = []
+        if let minimum = constraints.minimum {
+            // A minimum is violated when the value falls *below* it: `<` for an
+            // inclusive bound, `<=` for an exclusive bound.
+            let op: BinaryOperator = minimum.exclusive ? .lessThanOrEqual : .lessThan
+            exprs.append(.binaryOperation(left: comparedValue, operation: op, right: boundLiteral(minimum.value)))
+        }
+        if let maximum = constraints.maximum {
+            // A maximum is violated when the value rises *above* it: `>` for an
+            // inclusive bound, `>=` for an exclusive bound.
+            let op: BinaryOperator = maximum.exclusive ? .greaterThanOrEqual : .greaterThan
+            exprs.append(.binaryOperation(left: comparedValue, operation: op, right: boundLiteral(maximum.value)))
+        }
+        // Only string/array properties carry length/item-count bounds, and only
+        // those have a `.count` member. Numeric properties never reach here.
+        if constraints.minLength != nil || constraints.maxLength != nil || constraints.minItems != nil
+            || constraints.maxItems != nil
+        {
+            let countValue: Expression = comparedValue.dot("count")
+            if let minLength = constraints.minLength {
+                exprs.append(.binaryOperation(left: countValue, operation: .lessThan, right: .literal(minLength)))
+            }
+            if let maxLength = constraints.maxLength {
+                exprs.append(.binaryOperation(left: countValue, operation: .greaterThan, right: .literal(maxLength)))
+            }
+            if let minItems = constraints.minItems {
+                exprs.append(.binaryOperation(left: countValue, operation: .lessThan, right: .literal(minItems)))
+            }
+            if let maxItems = constraints.maxItems {
+                exprs.append(.binaryOperation(left: countValue, operation: .greaterThan, right: .literal(maxItems)))
+            }
+        }
+        return exprs
+    }
+
+    /// Returns a numeric literal expression for a bound value, rendering
+    /// whole-valued doubles as integer literals (e.g. `999`) so the comparison
+    /// compiles against both `Int` and `Double`/`Float` properties.
+    /// - Parameter value: The bound value.
+    /// - Returns: A literal expression.
+    func boundLiteral(_ value: Double) -> Expression {
+        if value.isZero || value == value.rounded() {
+            // Render whole-valued bounds (including 0) as integer literals.
+            return .literal(Int(value))
+        }
+        return .literal(value)
     }
 
     /// Returns a declaration of an encoder implementation.

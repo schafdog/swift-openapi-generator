@@ -237,6 +237,258 @@ final class SnippetBasedReferenceTests: XCTestCase {
         )
     }
 
+    func testComponentsSchemas_integerConstraints() throws {
+        // Constraint checks emitted into the decoder when the flag is on.
+        try self.assertSchemasTranslation(
+            featureFlags: [.runtimeConstraintChecks],
+            """
+            schemas:
+              MyObject:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                    minimum: 0
+                    maximum: 999
+                required: [id]
+            """,
+            """
+            public enum Schemas {
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var id: Swift.Int
+                    public init(id: Swift.Int) {
+                        self.id = id
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case id
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.id = try container.decode(
+                            Swift.Int.self,
+                            forKey: .id
+                        )
+                        if self.id < 0 || self.id > 999 {
+                            throw Swift.DecodingError.dataCorruptedError(
+                                forKey: .id,
+                                in: container,
+                                debugDescription: "id violates a declared constraint"
+                            )
+                        }
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    func testComponentsSchemas_stringLengthConstraints() throws {
+        try self.assertSchemasTranslation(
+            featureFlags: [.runtimeConstraintChecks],
+            """
+            schemas:
+              MyObject:
+                type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 50
+            """,
+            """
+            public enum Schemas {
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var label: Swift.String?
+                    public init(label: Swift.String? = nil) {
+                        self.label = label
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case label
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.label = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .label
+                        )
+                        if let value = self.label {
+                            if value.count < 1 || value.count > 50 {
+                                throw Swift.DecodingError.dataCorruptedError(
+                                    forKey: .label,
+                                    in: container,
+                                    debugDescription: "label violates a declared constraint"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    func testComponentsSchemas_constraints_disabledByDefault() throws {
+        // With the flag off, no custom decoder and no constraint block are
+        // emitted — the Codable implementation is synthesized. Proves the
+        // feature is opt-in and existing consumers see zero change.
+        try self.assertSchemasTranslation(
+            """
+            schemas:
+              MyObject:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                    minimum: 0
+                    maximum: 999
+                required: [id]
+            """,
+            """
+            public enum Schemas {
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var id: Swift.Int
+                    public init(id: Swift.Int) {
+                        self.id = id
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case id
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    func testComponentsSchemas_constraints_ignoredForRefProperties() throws {
+        // A `$ref` property defers to the referenced type's own decoder; no
+        // inline constraint check is emitted on the referencing struct. (Seat
+        // is a primitive typealias with no decoder, so nothing enforces its
+        // bounds here — the referenced type owns its own checking.)
+        try self.assertSchemasTranslation(
+            featureFlags: [.runtimeConstraintChecks],
+            """
+            schemas:
+              Seat:
+                type: integer
+                minimum: 0
+              MyObject:
+                type: object
+                properties:
+                  seat:
+                    $ref: "#/components/schemas/Seat"
+            """,
+            """
+            public enum Schemas {
+                public typealias Seat = Swift.Int
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var seat: Components.Schemas.Seat?
+                    public init(seat: Components.Schemas.Seat? = nil) {
+                        self.seat = seat
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case seat
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    func testComponentsSchemas_optionalNumberConstraints() throws {
+        // An optional number property: the check is guarded by an `if let` so
+        // it only fires when a value is present.
+        try self.assertSchemasTranslation(
+            featureFlags: [.runtimeConstraintChecks],
+            """
+            schemas:
+              MyObject:
+                type: object
+                properties:
+                  price:
+                    type: number
+                    format: float
+                    maximum: 99
+            """,
+            """
+            public enum Schemas {
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var price: Swift.Float?
+                    public init(price: Swift.Float? = nil) {
+                        self.price = price
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case price
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.price = try container.decodeIfPresent(
+                            Swift.Float.self,
+                            forKey: .price
+                        )
+                        if let value = self.price {
+                            if value > 99 {
+                                throw Swift.DecodingError.dataCorruptedError(
+                                    forKey: .price,
+                                    in: container,
+                                    debugDescription: "price violates a declared constraint"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    func testComponentsSchemas_arrayItemConstraints() throws {
+        // Array minItems/maxItems enforce `.count`.
+        try self.assertSchemasTranslation(
+            featureFlags: [.runtimeConstraintChecks],
+            """
+            schemas:
+              MyObject:
+                type: object
+                properties:
+                  tags:
+                    type: array
+                    minItems: 1
+                    maxItems: 10
+                    items:
+                      type: string
+            """,
+            """
+            public enum Schemas {
+                public struct MyObject: Codable, Hashable, Sendable {
+                    public var tags: [Swift.String]?
+                    public init(tags: [Swift.String]? = nil) {
+                        self.tags = tags
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case tags
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.tags = try container.decodeIfPresent(
+                            [Swift.String].self,
+                            forKey: .tags
+                        )
+                        if let value = self.tags {
+                            if value.count < 1 || value.count > 10 {
+                                throw Swift.DecodingError.dataCorruptedError(
+                                    forKey: .tags,
+                                    in: container,
+                                    debugDescription: "tags violates a declared constraint"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            """
+        )
+    }
+
     func testComponentsSchemasFrozenEnum_accessModifier_private() throws {
         try self.assertSchemasTranslation(
             """

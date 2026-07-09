@@ -49,6 +49,7 @@ enum ExprKind: String, Equatable, CustomStringConvertible {
     case `if`
     case doStatement
     case valueBinding
+    case optionalBinding
     case unaryKeyword
     case closureInvocation
     case binaryOperation
@@ -126,6 +127,7 @@ extension LiteralDescription {
         switch self {
         case .string: return "string"
         case .int: return "int"
+        case .double: return "double"
         case .bool: return "bool"
         case .nil: return "nil"
         case .array: return "array"
@@ -172,6 +174,7 @@ extension _OpenAPIGeneratorCore.Expression {
         case .ifStatement(_): return .init(name: nil, kind: .if)
         case .doStatement(_): return .init(name: nil, kind: .doStatement)
         case .valueBinding(let value): return .init(name: value.kind.name, kind: .valueBinding)
+        case .optionalBinding(let value): return .init(name: value.name, kind: .optionalBinding)
         case .unaryKeyword(let value): return .init(name: value.kind.name, kind: .unaryKeyword)
         case .closureInvocation(_): return .init(name: nil, kind: .closureInvocation)
         case .binaryOperation(let value): return .init(name: value.operation.rawValue, kind: .binaryOperation)

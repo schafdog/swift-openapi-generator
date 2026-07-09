@@ -354,6 +354,15 @@ struct TextBasedRenderer: RendererProtocol {
         renderFunctionCall(valueBinding.value)
     }
 
+    /// Renders the specified optional binding expression.
+    func renderOptionalBinding(_ binding: OptionalBindingDescription) {
+        writer.writeLine("\(renderedBindingKind(binding.kind)) ")
+        writer.nextLineAppendsToLastLine()
+        writer.writeLine("\(binding.name) = ")
+        writer.nextLineAppendsToLastLine()
+        renderExpression(binding.value)
+    }
+
     /// Renders the specified keyword.
     func renderedKeywordKind(_ kind: KeywordKind) -> String {
         switch kind {
@@ -440,6 +449,7 @@ struct TextBasedRenderer: RendererProtocol {
         case .ifStatement(let ifDesc): renderIf(ifDesc)
         case .doStatement(let doStmt): renderDoStatement(doStmt)
         case .valueBinding(let valueBinding): renderValueBinding(valueBinding)
+        case .optionalBinding(let binding): renderOptionalBinding(binding)
         case .unaryKeyword(let unaryKeyword): renderUnaryKeywordExpression(unaryKeyword)
         case .closureInvocation(let closureInvocation): renderClosureInvocation(closureInvocation)
         case .binaryOperation(let binaryOperation): renderBinaryOperation(binaryOperation)
@@ -469,6 +479,10 @@ struct TextBasedRenderer: RendererProtocol {
                 write("\"\(string)\"")
             }
         case let .int(int): write("\(int)")
+        case let .double(double):
+            // Emit a floating-point literal; ensure a fractional part so Swift
+            // infers a floating-point type rather than an integer literal.
+            write(String(double))
         case let .bool(bool): write(bool ? "true" : "false")
         case .nil: write("nil")
         case .array(let items):

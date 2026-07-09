@@ -100,6 +100,7 @@ extension TypesFileTranslator {
                     originalName: key,
                     typeUsage: propertyType,
                     associatedDeclarations: associatedDeclarations,
+                    constraints: valueConstraints(for: value),
                     context: context
                 )
             }
@@ -178,5 +179,61 @@ extension TypesFileTranslator {
             context: context
         )
         return (.allowingAdditionalProperties, extraProperty)
+    }
+
+    /// Extracts the inline value constraints declared on a property's own
+    /// schema, for emission into the generated decoder.
+    ///
+    /// Returns nil when the constraint-checks feature flag is off, when the
+    /// schema is a `$ref` (the referenced type owns its own decoder), or when
+    /// no constraints are declared. Only the property's own top-level bound is
+    /// extracted — constraints on nested element schemas (e.g. an array's
+    /// `items.minimum`) are out of scope and left to the element type.
+    ///
+    /// `minimum`/`maximum` are stored as `Double` regardless of whether the
+    /// schema is `integer` or `number`: OpenAPIKit exposes integer bounds as
+    /// `Int` and number bounds as `Double`, and whole-valued doubles render as
+    /// integer literals (e.g. `999`), so `Int < 999` compiles.
+    ///
+    /// `minLength` uses the public `StringContext._minLength(_:)` accessor to
+    /// distinguish "unspecified" from the default of 0. `minItems` has no such
+    /// public backing accessor on `ArrayContext`, so the public `minItems`
+    /// (which defaults to 0) is read and a 0 value is treated as unspecified —
+    /// a `count >= 0` check would be dead code.
+    /// - Parameter schema: The property's schema.
+    /// - Returns: The extracted constraints, or nil if none should be emitted.
+    func valueConstraints(for schema: JSONSchema) -> ValueConstraints? {
+        guard config.featureFlags.contains(.runtimeConstraintChecks) else { return nil }
+        // `$ref` properties defer to the referenced type's own decoder.
+        if case .reference = schema.value { return nil }
+        var constraints = ValueConstraints()
+        switch schema.value {
+        case .integer(_, let context):
+            if let minimum = context.minimum {
+                constraints.minimum = .init(Double(minimum.value), exclusive: minimum.exclusive)
+            }
+            if let maximum = context.maximum {
+                constraints.maximum = .init(Double(maximum.value), exclusive: maximum.exclusive)
+            }
+        case .number(_, let context):
+            if let minimum = context.minimum {
+                constraints.minimum = .init(minimum.value, exclusive: minimum.exclusive)
+            }
+            if let maximum = context.maximum {
+                constraints.maximum = .init(maximum.value, exclusive: maximum.exclusive)
+            }
+        case .string(_, let context):
+            if let minLength = JSONSchema.StringContext._minLength(context) { constraints.minLength = minLength }
+            constraints.maxLength = context.maxLength
+        case .array(_, let context):
+            if context.minItems > 0 { constraints.minItems = context.minItems }
+            constraints.maxItems = context.maxItems
+        default:
+            // Object, allOf/anyOf/oneOf, fragment, etc.: no inline primitive
+            // bound applies to the property itself.
+            return nil
+        }
+        guard !constraints.isEmpty else { return nil }
+        return constraints
     }
 }

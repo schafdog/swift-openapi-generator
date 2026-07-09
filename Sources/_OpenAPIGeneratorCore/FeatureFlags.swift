@@ -28,6 +28,15 @@
 public enum FeatureFlag: String, Hashable, Codable, CaseIterable, Sendable {
     // needs to be here for the enum to compile
     case empty
+
+    /// Emit runtime constraint checks (minimum/maximum/minLength/maxLength/
+    /// minItems/maxItems) into generated decoders.
+    ///
+    /// Pre-release; opt-in via `featureFlags` in the generator config. Off by
+    /// default, because enabling it changes runtime behavior — payloads that
+    /// previously decoded successfully despite violating spec-declared bounds
+    /// will start throwing `DecodingError` from `init(from:)`.
+    case runtimeConstraintChecks
 }
 
 /// A set of enabled feature flags.

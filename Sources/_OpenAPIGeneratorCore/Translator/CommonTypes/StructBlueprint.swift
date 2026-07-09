@@ -147,8 +147,67 @@ struct PropertyBlueprint {
     /// referring to them in the property.
     var associatedDeclarations: [Declaration] = []
 
+    /// The inline value constraints declared on the property's own schema.
+    ///
+    /// Only populated for properties whose schema is an inline primitive
+    /// (not a `$ref`); referenceable properties defer to the referenced
+    /// type's own decoder. Nil when the feature is disabled or no constraints
+    /// are declared, in which case no check is emitted into the decoder.
+    var constraints: ValueConstraints? = nil
+
     /// A set of configuration values that inform translation.
     var context: TranslatorContext
+}
+
+/// The inline value constraints declared on a property's own schema.
+///
+/// Only the primitive bounds the generator can enforce inline in a decoder
+/// are represented here; `pattern`, `multipleOf`, and `uniqueItems` are
+/// deliberately out of scope.
+struct ValueConstraints: Equatable {
+
+    /// The inclusive-or-exclusive lower numeric bound, or nil if unspecified.
+    var minimum: Bound<Double>? = nil
+
+    /// The inclusive-or-exclusive upper numeric bound, or nil if unspecified.
+    var maximum: Bound<Double>? = nil
+
+    /// The minimum string length, or nil if unspecified.
+    var minLength: Int? = nil
+
+    /// The maximum string length, or nil if unspecified.
+    var maxLength: Int? = nil
+
+    /// The minimum array item count, or nil if unspecified.
+    var minItems: Int? = nil
+
+    /// The maximum array item count, or nil if unspecified.
+    var maxItems: Int? = nil
+
+    /// A numeric bound, which may be inclusive or exclusive.
+    struct Bound<Value: Equatable & Sendable>: Equatable, Sendable {
+
+        /// The bound value.
+        var value: Value
+
+        /// Whether the bound is exclusive (`<`/`>`) rather than inclusive
+        /// (`<=`/`>=`).
+        var exclusive: Bool
+
+        /// Creates a new bound.
+        /// - Parameters:
+        ///   - value: The bound value.
+        ///   - exclusive: Whether the bound is exclusive.
+        init(_ value: Value, exclusive: Bool = false) {
+            self.value = value
+            self.exclusive = exclusive
+        }
+    }
+
+    /// Returns a Boolean value indicating whether any constraint is set.
+    var isEmpty: Bool {
+        minimum == nil && maximum == nil && minLength == nil && maxLength == nil && minItems == nil && maxItems == nil
+    }
 }
 
 extension PropertyBlueprint {

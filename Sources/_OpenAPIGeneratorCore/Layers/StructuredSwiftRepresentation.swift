@@ -119,6 +119,11 @@ enum LiteralDescription: Equatable, Codable {
     /// For example `42`.
     case int(Int)
 
+    /// A floating-point literal.
+    ///
+    /// For example `42.5`.
+    case double(Double)
+
     /// A Boolean literal.
     ///
     /// For example `true`.
@@ -837,6 +842,21 @@ struct ValueBindingDescription: Equatable, Codable {
     var value: FunctionCallDescription
 }
 
+/// A description of an optional value binding used in an `if` condition.
+///
+/// For example: `let foo = bar` in `if let foo = bar { ... }`.
+struct OptionalBindingDescription: Equatable, Codable {
+
+    /// The binding kind: `let` or `var`.
+    var kind: BindingKind
+
+    /// The name of the constant or variable being bound.
+    var name: String
+
+    /// The expression whose value is bound to `name`.
+    var value: Expression
+}
+
 /// A kind of a keyword.
 enum KeywordKind: Equatable, Codable {
 
@@ -904,6 +924,18 @@ enum BinaryOperator: String, Equatable, Codable {
 
     /// The || operator, used between two Boolean values.
     case booleanOr = "||"
+
+    /// The < operator.
+    case lessThan = "<"
+
+    /// The > operator.
+    case greaterThan = ">"
+
+    /// The <= operator.
+    case lessThanOrEqual = "<="
+
+    /// The >= operator.
+    case greaterThanOrEqual = ">="
 }
 
 /// A description of a binary operation expression.
@@ -1008,6 +1040,11 @@ indirect enum Expression: Equatable, Codable {
     ///
     /// For example: `let foo(bar)`.
     case valueBinding(ValueBindingDescription)
+
+    /// An optional value binding used in an `if` condition.
+    ///
+    /// For example: `let foo = bar` in `if let foo = bar { ... }`.
+    case optionalBinding(OptionalBindingDescription)
 
     /// An expression that places a keyword before an expression.
     case unaryKeyword(UnaryKeywordDescription)
@@ -1346,6 +1383,13 @@ extension Expression {
     /// - Returns: A new `Expression` representing an integer literal.
     static func literal(_ value: Int) -> Self { .literal(.int(value)) }
 
+    /// A floating-point literal.
+    ///
+    /// For example `42.5`.
+    /// - Parameter value: The floating-point value of the literal.
+    /// - Returns: A new `Expression` representing a floating-point literal.
+    static func literal(_ value: Double) -> Self { .literal(.double(value)) }
+
     /// Returns a new expression that accesses the member on the current
     /// expression.
     /// - Parameter member: The name of the member to access on the expression.
@@ -1524,6 +1568,18 @@ extension Expression {
     /// - Returns: A new expression representing the value binding.
     static func valueBinding(kind: BindingKind, value: FunctionCallDescription) -> Self {
         .valueBinding(.init(kind: kind, value: value))
+    }
+
+    /// Creates a new optional binding expression, used in an `if` condition.
+    ///
+    /// For example: `let foo = bar` in `if let foo = bar { ... }`.
+    /// - Parameters:
+    ///   - kind: The binding kind: `let` or `var`.
+    ///   - name: The name of the constant or variable being bound.
+    ///   - value: The expression whose value is bound to `name`.
+    /// - Returns: A new expression representing the optional binding.
+    static func optionalBinding(kind: BindingKind, name: String, value: Expression) -> Self {
+        .optionalBinding(.init(kind: kind, name: name, value: value))
     }
 
     /// Returns a new closure invocation expression.

@@ -43,8 +43,44 @@ final class Test_translateCodable: Test_Core {
         XCTAssertEqual(members, [.init(name: "container", kind: .declaration), .init(name: "bar", kind: .expression)])
     }
 
-    func _testDecoder(properties: [PropertyBlueprint], trailingCodeBlocks: [CodeBlock] = []) throws -> [CodeBlockInfo] {
-        let translator = makeTypesTranslator()
+    func testDecoder_constraintCheckEmittedWhenFlagOnAndConstraintsPresent() throws {
+        // A property with constraints, decoded under the runtimeConstraintChecks
+        // flag, gains an `if` code block after its decode assignment.
+        var property = makeProperty(originalName: "bar", typeUsage: TypeName.int.asUsage)
+        property.constraints = ValueConstraints(minimum: .init(0), maximum: .init(999))
+        let members = try _testDecoder(properties: [property], featureFlags: [.runtimeConstraintChecks])
+        XCTAssertEqual(
+            members,
+            [
+                .init(name: "container", kind: .declaration), .init(name: "bar", kind: .expression),
+                // The constraint check is an `if` statement, rendered as a
+                // code block whose item is an expression with no name.
+                .init(name: nil, kind: .expression),
+            ]
+        )
+    }
+
+    func testDecoder_noConstraintCheckWhenFlagOff() throws {
+        // Even with constraints, no `if` block is emitted when the flag is off.
+        var property = makeProperty(originalName: "bar", typeUsage: TypeName.int.asUsage)
+        property.constraints = ValueConstraints(minimum: .init(0), maximum: .init(999))
+        let members = try _testDecoder(properties: [property])
+        XCTAssertEqual(members, [.init(name: "container", kind: .declaration), .init(name: "bar", kind: .expression)])
+    }
+
+    func testDecoder_noConstraintCheckWhenConstraintsNil() throws {
+        // Flag on, but no constraints declared → no `if` block.
+        let property = makeProperty(originalName: "bar", typeUsage: TypeName.int.asUsage)
+        let members = try _testDecoder(properties: [property], featureFlags: [.runtimeConstraintChecks])
+        XCTAssertEqual(members, [.init(name: "container", kind: .declaration), .init(name: "bar", kind: .expression)])
+    }
+
+    func _testDecoder(
+        properties: [PropertyBlueprint],
+        trailingCodeBlocks: [CodeBlock] = [],
+        featureFlags: FeatureFlags = []
+    ) throws -> [CodeBlockInfo] {
+        let translator = makeTypesTranslator(featureFlags: featureFlags)
         let decl = translator.translateStructBlueprintCustomDecoder(
             properties: properties,
             trailingCodeBlocks: trailingCodeBlocks
