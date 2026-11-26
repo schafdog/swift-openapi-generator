@@ -93,25 +93,11 @@ final class Test_TextBasedRenderer: XCTestCase {
                 """#
         )
         try _test(
-            [ImportDescription(moduleName: "Foo", preconcurrency: .onOS(["Bar", "Baz"]))],
+            [ImportDescription(moduleName: "Foo"), ImportDescription(moduleName: "Bar", spi: "Secret")],
             renderedBy: TextBasedRenderer.renderImports,
             rendersAs: #"""
-                #if os(Bar) || os(Baz)
-                @preconcurrency import Foo
-                #else
                 import Foo
-                #endif
-                """#
-        )
-        try _test(
-            [
-                ImportDescription(moduleName: "Foo", preconcurrency: .always),
-                ImportDescription(moduleName: "Bar", spi: "Secret", preconcurrency: .always),
-            ],
-            renderedBy: TextBasedRenderer.renderImports,
-            rendersAs: #"""
-                @preconcurrency import Foo
-                @preconcurrency @_spi(Secret) import Bar
+                @_spi(Secret) import Bar
                 """#
         )
     }
@@ -121,6 +107,9 @@ final class Test_TextBasedRenderer: XCTestCase {
             [ImportDescription(moduleName: "Foo", accessModifier: .public)],
             renderedBy: TextBasedRenderer.renderImports,
             rendersAs: #"""
+                #if compiler(>=6.4)
+                @diagnose(UnusedImportAccess, as: ignored)
+                #endif
                 public import Foo
                 """#
         )
@@ -131,7 +120,27 @@ final class Test_TextBasedRenderer: XCTestCase {
             [ImportDescription(moduleName: "Foo", accessModifier: .package)],
             renderedBy: TextBasedRenderer.renderImports,
             rendersAs: #"""
+                #if compiler(>=6.4)
+                @diagnose(UnusedImportAccess, as: ignored)
+                #endif
                 package import Foo
+                """#
+        )
+    }
+
+    func testImportsIgnoringUnusedImportAccess() throws {
+        try _test(
+            [
+                ImportDescription(moduleName: "Foo", accessModifier: .public),
+                ImportDescription(moduleName: "Bar", setsAccessModifier: false),
+            ],
+            renderedBy: TextBasedRenderer.renderImports,
+            rendersAs: #"""
+                #if compiler(>=6.4)
+                @diagnose(UnusedImportAccess, as: ignored)
+                #endif
+                public import Foo
+                import Bar
                 """#
         )
     }
@@ -148,40 +157,13 @@ final class Test_TextBasedRenderer: XCTestCase {
 
     func testImportsWithAccessModifierAndAttributes() throws {
         try _test(
-            [ImportDescription(moduleName: "Foo", spi: "Secret", accessModifier: .public, preconcurrency: .always)],
+            [ImportDescription(moduleName: "Foo", spi: "Secret", accessModifier: .public)],
             renderedBy: TextBasedRenderer.renderImports,
             rendersAs: #"""
-                @preconcurrency @_spi(Secret) public import Foo
-                """#
-        )
-    }
-
-    func testImportsWithAccessModifierAndModuleTypes() throws {
-        try _test(
-            [
-                ImportDescription(
-                    moduleName: "Foundation",
-                    moduleTypes: ["struct Foundation.URL"],
-                    accessModifier: .public
-                )
-            ],
-            renderedBy: TextBasedRenderer.renderImports,
-            rendersAs: #"""
-                public import struct Foundation.URL
-                """#
-        )
-    }
-
-    func testImportsWithAccessModifierAndPreconcurrencyOnOS() throws {
-        try _test(
-            [ImportDescription(moduleName: "Foo", accessModifier: .public, preconcurrency: .onOS(["Linux"]))],
-            renderedBy: TextBasedRenderer.renderImports,
-            rendersAs: #"""
-                #if os(Linux)
-                @preconcurrency public import Foo
-                #else
-                public import Foo
+                #if compiler(>=6.4)
+                @diagnose(UnusedImportAccess, as: ignored)
                 #endif
+                @_spi(Secret) public import Foo
                 """#
         )
     }
@@ -337,6 +319,13 @@ final class Test_TextBasedRenderer: XCTestCase {
             renderedBy: TextBasedRenderer.renderExpression,
             rendersAs: #"""
                 callee(foo)
+                """#
+        )
+        try _test(
+            .dot("init").call([.init(label: nil, expression: .literal("SUBSCRIBE"))]).forceUnwrapped(),
+            renderedBy: TextBasedRenderer.renderExpression,
+            rendersAs: #"""
+                .init("SUBSCRIBE")!
                 """#
         )
     }

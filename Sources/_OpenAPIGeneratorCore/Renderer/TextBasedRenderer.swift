@@ -89,10 +89,9 @@ final class StringCodeWriter {
 /// to convert the provided structure code into raw string form.
 struct TextBasedRenderer: RendererProtocol {
 
-    func render(structured: StructuredSwiftRepresentation, config: Config, diagnostics: any DiagnosticCollector) throws
+    func render(namedFile: NamedFileDescription, config: Config, diagnostics: any DiagnosticCollector) throws
         -> InMemoryOutputFile
     {
-        let namedFile = structured.file
         renderFile(namedFile.contents)
         let string = writer.rendered()
         return InMemoryOutputFile(baseName: namedFile.name, contents: Data(string.utf8))
@@ -155,28 +154,16 @@ struct TextBasedRenderer: RendererProtocol {
         case .package: accessModifierPrefix = renderedAccessModifier(.package) + " "
         default: accessModifierPrefix = ""
         }
+        let spiPrefix = description.spi.map { "@_spi(\($0)) " } ?? ""
 
-        func render(preconcurrency: Bool) {
-            let spiPrefix = description.spi.map { "@_spi(\($0)) " } ?? ""
-            let preconcurrencyPrefix = preconcurrency ? "@preconcurrency " : ""
-            let attributePrefix = "\(preconcurrencyPrefix)\(spiPrefix)"
-            if let moduleTypes = description.moduleTypes {
-                for type in moduleTypes { writer.writeLine("\(attributePrefix)\(accessModifierPrefix)import \(type)") }
-            } else {
-                writer.writeLine("\(attributePrefix)\(accessModifierPrefix)import \(description.moduleName)")
-            }
-        }
-
-        switch description.preconcurrency {
-        case .always: render(preconcurrency: true)
-        case .never: render(preconcurrency: false)
-        case .onOS(let operatingSystems):
-            writer.writeLine("#if \(operatingSystems.map { "os(\($0))" }.joined(separator: " || "))")
-            render(preconcurrency: true)
-            writer.writeLine("#else")
-            render(preconcurrency: false)
+        if description.ignoresUnusedImportAccess {
+            // Remove the check once the minimum supported Swift version is 6.4. Until then,
+            // older compilers skip the branch without parsing it.
+            writer.writeLine("#if compiler(>=6.4)")
+            writer.writeLine("@diagnose(UnusedImportAccess, as: ignored)")
             writer.writeLine("#endif")
         }
+        writer.writeLine("\(spiPrefix)\(accessModifierPrefix)import \(description.moduleName)")
     }
 
     /// Renders the specified access modifier.
@@ -421,6 +408,13 @@ struct TextBasedRenderer: RendererProtocol {
         writer.writeLine("?")
     }
 
+    /// Renders the specified force unwrap expression.
+    func renderForceUnwrapDescription(_ description: ForceUnwrapDescription) {
+        renderExpression(description.referencedExpr)
+        writer.nextLineAppendsToLastLine()
+        writer.writeLine("!")
+    }
+
     /// Renders the specified tuple expression.
     func renderTupleDescription(_ description: TupleDescription) {
         writer.writeLine("(")
@@ -455,6 +449,7 @@ struct TextBasedRenderer: RendererProtocol {
         case .binaryOperation(let binaryOperation): renderBinaryOperation(binaryOperation)
         case .inOut(let inOut): renderInOutDescription(inOut)
         case .optionalChaining(let optionalChaining): renderOptionalChainingDescription(optionalChaining)
+        case .forceUnwrap(let forceUnwrap): renderForceUnwrapDescription(forceUnwrap)
         case .tuple(let tuple): renderTupleDescription(tuple)
         }
     }

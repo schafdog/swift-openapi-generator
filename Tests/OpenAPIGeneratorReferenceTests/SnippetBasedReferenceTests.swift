@@ -3007,6 +3007,116 @@ final class SnippetBasedReferenceTests: XCTestCase {
         )
     }
 
+    func testServerRegisterHandlers_methodsWithoutStaticMember() throws {
+        try self.assertServerRegisterHandlers(
+            """
+            /pets:
+              get:
+                operationId: listPets
+                responses:
+                  '204':
+                    description: A success response.
+              query:
+                operationId: searchPets
+                responses:
+                  '204':
+                    description: A success response.
+              additionalOperations:
+                SUBSCRIBE:
+                  operationId: subscribePets
+                  responses:
+                    '204':
+                      description: A success response.
+                CONNECT:
+                  operationId: connectPets
+                  responses:
+                    '204':
+                      description: A success response.
+            """,
+            """
+            public func registerHandlers(
+                on transport: any ServerTransport,
+                serverURL: Foundation.URL = .defaultOpenAPIServerURL,
+                configuration: Configuration = .init(),
+                middlewares: [any ServerMiddleware] = []
+            ) throws {
+                let server = UniversalServer(
+                    serverURL: serverURL,
+                    handler: self,
+                    configuration: configuration,
+                    middlewares: middlewares
+                )
+                try transport.register(
+                    {
+                        try await server.listPets(
+                            request: $0,
+                            body: $1,
+                            metadata: $2
+                        )
+                    },
+                    method: .get,
+                    path: server.apiPathComponentsWithServerPrefix("/pets")
+                )
+                try transport.register(
+                    {
+                        try await server.searchPets(
+                            request: $0,
+                            body: $1,
+                            metadata: $2
+                        )
+                    },
+                    method: .query,
+                    path: server.apiPathComponentsWithServerPrefix("/pets")
+                )
+                try transport.register(
+                    {
+                        try await server.subscribePets(
+                            request: $0,
+                            body: $1,
+                            metadata: $2
+                        )
+                    },
+                    method: .init("SUBSCRIBE")!,
+                    path: server.apiPathComponentsWithServerPrefix("/pets")
+                )
+                try transport.register(
+                    {
+                        try await server.connectPets(
+                            request: $0,
+                            body: $1,
+                            metadata: $2
+                        )
+                    },
+                    method: .connect,
+                    path: server.apiPathComponentsWithServerPrefix("/pets")
+                )
+            }
+            """
+        )
+    }
+
+    func testServerRegisterHandlers_invalidMethod() throws {
+        XCTAssertThrowsError(
+            try self.assertServerRegisterHandlers(
+                """
+                /pets:
+                  additionalOperations:
+                    SUB SCRIBE:
+                      operationId: subscribePets
+                      responses:
+                        '204':
+                          description: A success response.
+                """,
+                ""
+            )
+        ) { error in
+            XCTAssertEqual(
+                "\(error)",
+                "Invalid HTTP method 'SUB SCRIBE' at path '/pets', must be a token as defined by RFC 9110."
+            )
+        }
+    }
+
     func testPathWithPathItemReference() throws {
         XCTAssertThrowsError(
             try self.assertPathsTranslation(
@@ -3308,6 +3418,75 @@ final class SnippetBasedReferenceTests: XCTestCase {
                             as: Operations.get_sol_foo.Input.Query.filterPayload.self
                         )
                     )
+                    return Operations.get_sol_foo.Input(query: query)
+                }
+                """
+        )
+    }
+
+    func testRequestWithRequiredJSONQueryItem() throws {
+        try self.assertRequestInTypesClientServerTranslation(
+            """
+            /foo:
+              get:
+                parameters:
+                  - name: filters
+                    in: query
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: array
+                          items:
+                            type: string
+                responses:
+                  default:
+                    description: Response
+            """,
+            input: """
+                public struct Input: Sendable, Hashable {
+                    public struct Query: Sendable, Hashable {
+                        public var filters: [Swift.String]
+                        public init(filters: [Swift.String]) {
+                            self.filters = filters
+                        }
+                    }
+                    public var query: Operations.get_sol_foo.Input.Query
+                    public init(query: Operations.get_sol_foo.Input.Query) {
+                        self.query = query
+                    }
+                }
+                """,
+            client: """
+                { input in
+                    let path = try converter.renderedPath(
+                        template: "/foo",
+                        parameters: []
+                    )
+                    var request: HTTPTypes.HTTPRequest = .init(
+                        soar_path: path,
+                        method: .get
+                    )
+                    suppressMutabilityWarning(&request)
+                    try converter.setQueryItemAsJSON(
+                        in: &request,
+                        style: .form,
+                        explode: true,
+                        name: "filters",
+                        value: input.query.filters
+                    )
+                    return (request, nil)
+                }
+                """,
+            server: """
+                { request, requestBody, metadata in
+                    let query: Operations.get_sol_foo.Input.Query = .init(filters: try converter.getRequiredQueryItemAsJSON(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "filters",
+                        as: [Swift.String].self
+                    ))
                     return Operations.get_sol_foo.Input(query: query)
                 }
                 """
@@ -6759,14 +6938,17 @@ final class SnippetBasedReferenceTests: XCTestCase {
             """
         let document = try YAMLDecoder().decode(OpenAPI.Document.self, from: documentYAML)
         let translation = try translator.translateFile(parsedOpenAPI: document)
-        try XCTAssertSwiftEquivalent(
-            XCTUnwrap(translation.file.contents.topComment),
-            """
-            // Generated by swift-openapi-generator, do not modify.
-            // hello world
-            // foo bar baz
-            """
-        )
+        XCTAssertEqual(translation.files.count, GeneratorMode.types.outputFileNames.count)
+        for file in translation.files {
+            try XCTAssertSwiftEquivalent(
+                XCTUnwrap(file.contents.topComment),
+                """
+                // Generated by swift-openapi-generator, do not modify.
+                // hello world
+                // foo bar baz
+                """
+            )
+        }
     }
 }
 extension SnippetBasedReferenceTests {

@@ -22,11 +22,6 @@ struct ImportDescription: Equatable, Codable {
     /// For example, the `Foo` in `import Foo`.
     var moduleName: String
 
-    /// An array of module types imported from the module, if applicable.
-    ///
-    /// For example, if there are type imports like `import Foo.Bar`, they would be listed here.
-    var moduleTypes: [String]?
-
     /// The name of the private interface for an `@_spi` import.
     ///
     /// For example, if `spi` was "Secret" and the module name was "Foo" then the import
@@ -47,17 +42,16 @@ struct ImportDescription: Equatable, Codable {
     /// `public import` or `package import` is not incorrectly emitted.
     var setsAccessModifier: Bool = true
 
-    /// Requirements for the `@preconcurrency` attribute.
-    var preconcurrency: PreconcurrencyRequirement = .never
-
-    /// Describes any requirement for the `@preconcurrency` attribute.
-    enum PreconcurrencyRequirement: Equatable, Codable {
-        /// The attribute is always required.
-        case always
-        /// The attribute is not required.
-        case never
-        /// The attribute is required only on the named operating systems.
-        case onOS([String])
+    /// Whether the compiler should be told to ignore this import being unused.
+    ///
+    /// The same imports are emitted into every generated file, so an access-level import is
+    /// often unused in any one of them, which triggers `UnusedImportAccess`. Only an
+    /// access-level import can trigger it.
+    var ignoresUnusedImportAccess: Bool {
+        switch accessModifier {
+        case .public, .package: return true
+        case .internal, .fileprivate, .private, nil: return false
+        }
     }
 }
 
@@ -982,6 +976,17 @@ struct OptionalChainingDescription: Equatable, Codable {
     var referencedExpr: Expression
 }
 
+/// A description of a force unwrap expression.
+///
+/// For example, in `foo!`, `referencedExpr` is `foo`.
+struct ForceUnwrapDescription: Equatable, Codable {
+
+    /// The referenced expression.
+    ///
+    /// For example, in `foo!`, `referencedExpr` is `foo`.
+    var referencedExpr: Expression
+}
+
 /// A description of a tuple.
 ///
 /// For example: `(foo, bar)`.
@@ -1069,6 +1074,11 @@ indirect enum Expression: Equatable, Codable {
     /// For example, in `foo?`, `referencedExpr` is `foo`.
     case optionalChaining(OptionalChainingDescription)
 
+    /// A force unwrap expression.
+    ///
+    /// For example, in `foo!`, `referencedExpr` is `foo`.
+    case forceUnwrap(ForceUnwrapDescription)
+
     /// A tuple expression.
     ///
     /// For example: `(foo, bar)`.
@@ -1124,8 +1134,8 @@ struct NamedFileDescription: Equatable, Codable {
 /// A file with contents made up of structured Swift code.
 struct StructuredSwiftRepresentation: Equatable, Codable {
 
-    /// The contents of the file.
-    var file: NamedFileDescription
+    /// The contents of the files.
+    var files: [NamedFileDescription]
 }
 
 // MARK: - Conveniences
@@ -1628,6 +1638,13 @@ extension Expression {
     /// For example, for the current expression `foo`, returns `foo?`.
     /// - Returns: A new expression representing the optional chaining operation.
     func optionallyChained() -> Self { .optionalChaining(.init(referencedExpr: self)) }
+
+    /// Returns a new force unwrap expression wrapping the current
+    /// expression.
+    ///
+    /// For example, for the current expression `foo`, returns `foo!`.
+    /// - Returns: A new expression representing the force unwrap operation.
+    func forceUnwrapped() -> Self { .forceUnwrap(.init(referencedExpr: self)) }
 
     /// Returns a new tuple expression.
     ///

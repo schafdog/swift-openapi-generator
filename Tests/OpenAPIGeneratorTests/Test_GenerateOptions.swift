@@ -52,6 +52,44 @@ final class Test_GenerateOptions: XCTestCase {
         } catch { XCTFail("Expected to throw a Diagnostic `.error`, but threw a different error: \(error)") }
     }
 
+    func testBuildPluginWritesEveryDeclaredOutputForUnrequestedModes() async throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let documentURL = temporaryDirectory.appendingPathComponent("openapi.yaml")
+        try Data(
+            """
+            openapi: "3.1.0"
+            info:
+              title: GreetingService
+              version: "1.0.0"
+            paths: {}
+            """
+            .utf8
+        )
+        .write(to: documentURL)
+
+        try await _Tool.runGenerator(
+            doc: documentURL,
+            configs: [Config(mode: .client, access: .internal, namingStrategy: .defensive)],
+            pluginSource: .build,
+            outputDirectory: temporaryDirectory,
+            isDryRun: false,
+            diagnostics: StdErrPrintingDiagnosticCollector()
+        )
+
+        for outputFileName in GeneratorMode.allOutputFileNames {
+            let outputURL = temporaryDirectory.appendingPathComponent(outputFileName.rawValue)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: outputURL.path), "Missing \(outputFileName)")
+        }
+        for outputFileName in GeneratorMode.types.outputFileNames.union(GeneratorMode.server.outputFileNames) {
+            let outputURL = temporaryDirectory.appendingPathComponent(outputFileName.rawValue)
+            XCTAssertEqual(try Data(contentsOf: outputURL), Data(), "Expected empty \(outputFileName)")
+        }
+        XCTAssertFalse(try Data(contentsOf: temporaryDirectory.appendingPathComponent("Client.swift")).isEmpty)
+    }
+
     /// Tests that `handleFileOperation` correctly transforms file-not-found errors into user-friendly messages.
     /// This test verifies the error handling works correctly on both macOS and Linux.
     func testHandleFileOperation_FileNotFound() throws {
@@ -140,6 +178,25 @@ final class Test_GenerateOptions: XCTestCase {
                 "Expected error message to contain 'OpenAPI document not found at path:', but got: \(errorMessage)"
             )
         } catch { XCTFail("Expected ArgumentParser.ValidationError, but got: \(type(of: error)) - \(error)") }
+    }
+
+    /// Tests that `resolvedAccessModifier` rejects access modifiers that generated code doesn't compile with.
+    func testResolvedAccessModifier() throws {
+        let options = try _GenerateOptions.parse(["openapi.yaml"])
+        XCTAssertEqual(try options.resolvedAccessModifier(nil), Config.defaultAccessModifier)
+        XCTAssertEqual(try options.resolvedAccessModifier(_UserConfig(generate: [], accessModifier: .public)), .public)
+        for accessModifier in [AccessModifier.fileprivate, .private] {
+            let config = _UserConfig(generate: [], accessModifier: accessModifier)
+            XCTAssertThrowsError(try options.resolvedAccessModifier(config)) { error in
+                XCTAssertTrue(error is ArgumentParser.ValidationError, "Unexpected error: \(error)")
+            }
+            let optionsWithFlag = try _GenerateOptions.parse([
+                "openapi.yaml", "--access-modifier", accessModifier.rawValue,
+            ])
+            XCTAssertThrowsError(try optionsWithFlag.resolvedAccessModifier(nil)) { error in
+                XCTAssertTrue(error is ArgumentParser.ValidationError, "Unexpected error: \(error)")
+            }
+        }
     }
     #endif
 }
