@@ -25,7 +25,8 @@ extension FileTranslator {
     /// - Returns: A declaration; nil if the decoder should be synthesized.
     func translateStructBlueprintDecoder(
         strategy: StructBlueprint.OpenAPICodableStrategy,
-        properties: [PropertyBlueprint]
+        properties: [PropertyBlueprint],
+        objectConstraints: ValueConstraints? = nil
     ) -> Declaration? {
         let knownKeys = properties.map(\.originalName)
         let knownKeysFunctionArg = FunctionArgumentDescription(
@@ -39,10 +40,16 @@ extension FileTranslator {
             // even though the Codable strategy would otherwise be synthesized.
             // No additional-properties handling is added, so the synthesized
             // behavior (tolerating undocumented keys) is preserved.
-            if config.featureFlags.contains(.runtimeConstraintChecks),
-                properties.contains(where: { ($0.constraints?.isEmpty ?? true) == false })
-            {
-                return translateStructBlueprintCustomDecoder(properties: properties, trailingCodeBlocks: [])
+            let propertyConstraintBlocks = propertyConstraintBlocks(
+                enabled: config.featureFlags.contains(.runtimeConstraintChecks),
+                properties: properties
+            )
+            if !propertyConstraintBlocks.isEmpty || hasObjectConstraintsVerification(objectConstraints) {
+                return translateStructBlueprintCustomDecoder(
+                    properties: properties,
+                    trailingCodeBlocks: propertyConstraintBlocks,
+                    objectConstraints: objectConstraints
+                )
             }
             return nil
         case .enforcingNoAdditionalProperties:
@@ -55,7 +62,8 @@ extension FileTranslator {
                                 .call([knownKeysFunctionArg])
                         )
                     )
-                ]
+                ],
+                objectConstraints: objectConstraints
             )
         case .allowingAdditionalProperties:
             return translateStructBlueprintCustomDecoder(
@@ -70,7 +78,8 @@ extension FileTranslator {
                             )
                         )
                     )
-                ]
+                ],
+                objectConstraints: objectConstraints
             )
         case .allOf(propertiesIsKeyValuePairSchema: let isKeyValuePairs):
             return translateStructBlueprintAllOfDecoder(properties: Array(zip(properties, isKeyValuePairs)))
@@ -120,11 +129,16 @@ extension FileTranslator {
     /// - Parameters:
     ///   - properties: The properties to decode.
     ///   - trailingCodeBlocks: Additional code blocks to add at the end of
-    ///   the body of the decoder initializer.
+    ///   the body of the decoder initializer, before the object-level
+    ///   constraint check.
+    ///   - objectConstraints: Object-level constraints (`minProperties` /
+    ///   `maxProperties`) declared on the structure's own schema, or nil.
     /// - Returns: A declaration representing the custom decoder implementation.
-    func translateStructBlueprintCustomDecoder(properties: [PropertyBlueprint], trailingCodeBlocks: [CodeBlock] = [])
-        -> Declaration
-    {
+    func translateStructBlueprintCustomDecoder(
+        properties: [PropertyBlueprint],
+        trailingCodeBlocks: [CodeBlock] = [],
+        objectConstraints: ValueConstraints? = nil
+    ) -> Declaration {
         let containerVarDecl: Declaration = .decoderContainerOfKeysVar()
         let perPropertyBlocks: [CodeBlock] = properties.flatMap { property -> [CodeBlock] in
             let typeUsage = property.typeUsage
@@ -153,7 +167,85 @@ extension FileTranslator {
         } else {
             decodingCodeBlocks = []
         }
-        return decoderInitializer(body: decodingCodeBlocks + trailingCodeBlocks)
+        // The object-level check counts *present* keys, so it needs its own
+        // keyed container even when the object declares no properties.
+        let needsObjectCheck = hasObjectConstraintsVerification(objectConstraints)
+        let containerForObjectCheck: [CodeBlock] =
+            (properties.isEmpty && needsObjectCheck) ? [.declaration(containerVarDecl)] : []
+        let objectCheckBlocks: [CodeBlock] =
+            needsObjectCheck
+            ? [
+                .expression(
+                    objectConstraintCheckExpression(
+                        constraints: objectConstraints!,
+                        propertyCount: .identifierPattern("container").dot("allKeys").dot("count")))
+            ]
+            : []
+        return decoderInitializer(
+            body: decodingCodeBlocks + trailingCodeBlocks + containerForObjectCheck + objectCheckBlocks
+        )
+    }
+
+    /// Whether an object-level constraint check should be emitted.
+    func hasObjectConstraintsVerification(_ constraints: ValueConstraints?) -> Bool {
+        guard config.featureFlags.contains(.runtimeConstraintChecks), let constraints else { return false }
+        return constraints.minProperties != nil || constraints.maxProperties != nil
+    }
+
+    /// Returns the per-property constraint-check blocks for a synthesized
+    /// decoder — the blocks that force a custom decoder to be emitted.
+    func propertyConstraintBlocks(enabled: Bool, properties: [PropertyBlueprint]) -> [CodeBlock] {
+        guard enabled else { return [] }
+        return properties.flatMap { property -> [CodeBlock] in
+            guard let constraints = property.constraints, !constraints.isEmpty else { return [] }
+            return constraintCheckCodeBlocks(for: property, constraints: constraints)
+        }
+    }
+
+    /// Returns an `if` statement that throws when the number of properties in
+    /// the decoded object violates `minProperties` / `maxProperties`.
+    ///
+    /// Unlike a property constraint, this is reported with
+    /// `DecodingError.dataCorruptedError(forKey:in:)` against a synthetic key
+    /// (`.init(stringValue:)` is not available on the generated `CodingKeys`
+    /// enum), so it is anchored at the decoder's `codingPath` via the
+    /// `dataCorrupted(codingPath:)` overload instead.
+    /// - Parameters:
+    ///   - constraints: The object-level constraints to enforce.
+    ///   - propertyCount: The expression yielding the number of properties
+    ///     present in the container.
+    func objectConstraintCheckExpression(
+        constraints: ValueConstraints, propertyCount: Expression
+    ) -> Expression {
+        .ifStatement(
+            ifBranch: .init(
+                condition: objectConstraintViolationCondition(
+                    constraints: constraints, propertyCount: propertyCount),
+                body: [
+                    .expression(
+                        .unaryKeyword(
+                            kind: .throw,
+                            expression: .identifierType(TypeName.decodingError).dot("dataCorrupted")
+                                .call([
+                                    .init(
+                                        label: nil,
+                                        expression: .identifierPattern(".init")
+                                            .call([
+                                                .init(
+                                                    label: "codingPath",
+                                                    expression: .identifierPattern("decoder").dot("codingPath")),
+                                                .init(
+                                                    label: "debugDescription",
+                                                    expression: .literal(
+                                                        objectConstraintViolationMessage(constraints: constraints))),
+                                            ])
+                                    )
+                                ])
+                        )
+                    )
+                ]
+            )
+        )
     }
 
     /// Returns the constraint-check code blocks emitted after a property's
@@ -258,6 +350,50 @@ extension FileTranslator {
             }
         }
         return exprs
+    }
+
+    /// Returns the violation condition for the object-level constraints, i.e.
+    /// the disjunction of `count < minProperties` and
+    /// `count > maxProperties`.
+    /// - Parameters:
+    ///   - constraints: The object-level constraints (only `minProperties` /
+    ///     `maxProperties` are read).
+    ///   - propertyCount: The expression yielding the number of properties.
+    /// - Returns: A Boolean expression that is true when a bound is violated.
+    func objectConstraintViolationCondition(
+        constraints: ValueConstraints, propertyCount: Expression
+    ) -> Expression {
+        var exprs: [Expression] = []
+        if let minProperties = constraints.minProperties {
+            exprs.append(
+                .binaryOperation(
+                    left: propertyCount, operation: .lessThan, right: .literal(minProperties)))
+        }
+        if let maxProperties = constraints.maxProperties {
+            exprs.append(
+                .binaryOperation(
+                    left: propertyCount, operation: .greaterThan, right: .literal(maxProperties)))
+        }
+        precondition(!exprs.isEmpty, "objectConstraintViolationCondition called with no bounds")
+        return exprs.dropFirst().reduce(into: exprs[0]) { acc, expr in
+            acc = .binaryOperation(left: acc, operation: .booleanOr, right: expr)
+        }
+    }
+
+    /// Returns the `debugDescription` for an object-level constraint violation,
+    /// e.g. "must contain between 1 and 100 properties".
+    /// - Parameter constraints: The object-level constraints.
+    /// - Returns: A human-readable description of the allowed property count.
+    func objectConstraintViolationMessage(constraints: ValueConstraints) -> String {
+        let minProperties = constraints.minProperties
+        let maxProperties = constraints.maxProperties
+        if let minProperties, let maxProperties {
+            return "object must contain between \(minProperties) and \(maxProperties) properties"
+        }
+        if let minProperties {
+            return "object must contain at least \(minProperties) propert\(minProperties == 1 ? "y" : "ies")"
+        }
+        return "object must contain at most \(maxProperties!) propert\(maxProperties == 1 ? "y" : "ies")"
     }
 
     /// Returns a numeric literal expression for a bound value, rendering

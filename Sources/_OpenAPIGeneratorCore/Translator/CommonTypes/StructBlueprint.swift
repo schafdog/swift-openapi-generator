@@ -77,6 +77,14 @@ struct StructBlueprint {
     /// is `false`.
     var codableStrategy: OpenAPICodableStrategy = .synthesized
 
+    /// Object-level value constraints declared on the structure's own schema
+    /// (`minProperties` / `maxProperties`), enforced in the generated decoder.
+    ///
+    /// Unlike ``PropertyBlueprint/constraints`` these apply to the object as a
+    /// whole, so they are carried on the blueprint rather than on a property.
+    /// Nil when the feature is disabled or none are declared.
+    var constraints: ValueConstraints? = nil
+
     /// The properties of the structure.
     var properties: [PropertyBlueprint]
 }
@@ -184,6 +192,15 @@ struct ValueConstraints: Equatable {
     /// The maximum array item count, or nil if unspecified.
     var maxItems: Int? = nil
 
+    /// The minimum number of properties an object must contain, or nil if
+    /// unspecified. Declared on the object's own schema (`minProperties`),
+    /// not on a property.
+    var minProperties: Int? = nil
+
+    /// The maximum number of properties an object may contain, or nil if
+    /// unspecified.
+    var maxProperties: Int? = nil
+
     /// A numeric bound, which may be inclusive or exclusive.
     struct Bound<Value: Equatable & Sendable>: Equatable, Sendable {
 
@@ -206,7 +223,8 @@ struct ValueConstraints: Equatable {
 
     /// Returns a Boolean value indicating whether any constraint is set.
     var isEmpty: Bool {
-        minimum == nil && maximum == nil && minLength == nil && maxLength == nil && minItems == nil && maxItems == nil
+        minimum == nil && maximum == nil && minLength == nil && maxLength == nil && minItems == nil
+            && maxItems == nil && minProperties == nil && maxProperties == nil
     }
 }
 

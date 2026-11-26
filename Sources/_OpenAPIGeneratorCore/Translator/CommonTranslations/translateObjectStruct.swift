@@ -121,9 +121,37 @@ extension TypesFileTranslator {
                 conformances: Constants.ObjectStruct.conformances,
                 shouldGenerateCodingKeys: true,
                 codableStrategy: codableStrategy,
+                constraints: objectValueConstraints(for: objectContext),
                 properties: documentedProperties + extraProperties
             )
         )
+    }
+
+    /// Extracts the object-level constraints (`minProperties` / `maxProperties`)
+    /// declared on an object's own schema.
+    ///
+    /// Returns nil when the feature flag is off or neither bound is declared.
+    ///
+    /// `minProperties` is only extracted when it exceeds `required.count`.
+    /// OpenAPIKit's public `minProperties` accessor is
+    /// `max(minProperties ?? 0, required.count)`, so an object with required
+    /// properties always reports at least that many. A check for that floor is
+    /// dead weight: the decoder already fails when a required property is
+    /// missing. Only a declared minimum *above* the required floor adds a rule
+    /// the decoder would not otherwise enforce, and only that is emitted.
+    /// `maxProperties` has no such interaction.
+    /// - Parameter objectContext: The context describing the object.
+    /// - Returns: The extracted constraints, or nil if none should be emitted.
+    func objectValueConstraints(for objectContext: JSONSchema.ObjectContext) -> ValueConstraints? {
+        guard config.featureFlags.contains(.runtimeConstraintChecks) else { return nil }
+        var constraints = ValueConstraints()
+        let requiredCount = objectContext.requiredProperties.count
+        if objectContext.minProperties > requiredCount {
+            constraints.minProperties = objectContext.minProperties
+        }
+        constraints.maxProperties = objectContext.maxProperties
+        guard !constraints.isEmpty else { return nil }
+        return constraints
     }
 
     /// Parses the appropriate information about additionalProperties for

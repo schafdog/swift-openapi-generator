@@ -38,7 +38,8 @@ extension FileTranslator {
 
         if let customDecoder = translateStructBlueprintDecoder(
             strategy: blueprint.codableStrategy,
-            properties: serializableProperties
+            properties: serializableProperties,
+            objectConstraints: blueprint.constraints
         ) {
             members.append(customDecoder)
         }
